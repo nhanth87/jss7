@@ -7,7 +7,7 @@
     <property file="server.properties"/>
 
     <!-- JSON config file for Ss7StackBuilder -->
-    <property name="test.server.config" value="ss7-server.json"/>
+    <property name="test.server.config" value="ss7-ussd-server.json"/>
 
     <!-- ASN.1 telemetry — set to true to show BerCursor stats in TUI (+3ns/op) -->
     <property name="test.server.asnTelemetry" value="true"/>
