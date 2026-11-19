@@ -5,7 +5,7 @@
 	<parent>
 		<artifactId>map-parent</artifactId>
 		<groupId>org.restcomm.protocols.ss7.map</groupId>
-		<version>9.2.10-j25</version>
+		<version>9.2.11-j25</version>
 	</parent>
 
 	<artifactId>map-load</artifactId>
@@ -19,12 +19,6 @@
 	</properties>
 
 	<dependencies>
-		<dependency>
-			<groupId>org.projectlombok</groupId>
-			<artifactId>lombok</artifactId>
-			<version>1.18.36</version>
-			<scope>provided</scope>
-		</dependency>
 		<!-- does not work.... lol <dependency> <artifactId>ss7-parent</artifactId> 
 			<groupId>org.restcomm.protocols.ss7</groupId> <version>${ss7.version}</version> 
 			<type>pom</type> <scope>import</scope> </dependency> -->
