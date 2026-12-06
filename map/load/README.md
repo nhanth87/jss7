@@ -57,7 +57,8 @@ Edit properties at the top of `ussd-client.xml` (or override in `client.properti
 |----------|---------|-------------|
 | `test.client.numOfDialogs` | `300000` | Total dialogs (60s × 5000 TPS) |
 | `test.client.concurrentDialog` | `5000` | Guava RateLimiter permits/sec = target TPS |
-| `test.client.rampUpPeriod` | `0` | 0 = instant start. >0 = ramp over N seconds |
+| `test.client.rampUpPeriod` | `0` | Warm-up: 0 = full rate at once; >0 = rate climbs linearly from max(1% of the target, one dialog/s per sender thread) to the target over N seconds (`-Dss7.load.rampUp`) |
+| `-Dss7.load.drainTimeoutMs` | `30000` | Cool-down: after `numOfDialogs` are started the client stops sending and waits this long for in-flight dialogs to end |
 | `test.client.deliveryThreads` | `16` | M3UA delivery thread pool |
 | `jvm.xmx` | `512m` | Max heap |
 

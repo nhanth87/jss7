@@ -293,10 +293,8 @@ public class Server extends TestHarnessSmsMo {
         mapProvider.getMAPServiceSms().addMAPServiceListener(this);
         mapProvider.getMAPServiceSms().activate();
         log.info("SMS listeners registered");
-        stack.sctpManagement().startServer("serverLink-srv");
-        log.info("SCTP server started");
-        stack.m3uaManagement().startAsp("serverLink-ASP");
-        log.info("ASP started");
+        // Ss7StackBuilder starts every SCTP server and M3UA ASP it compiles; starting
+        // them again here throws "ASP name=... already started".
 
         this.tui = new ConsoleTui("SERVER", receivedCount, processedCount, errorCount, -1, System.err);
         this.tui.start();
