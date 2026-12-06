@@ -1,18 +1,18 @@
 package org.restcomm.protocols.ss7.m3ua.impl.pool;
 
-import org.jctools.queues.MpscArrayQueue;
+import org.jctools.queues.MpmcArrayQueue;
 import org.restcomm.protocols.ss7.m3ua.impl.message.transfer.PayloadDataImpl;
 
 /**
  * Object pool for PayloadDataImpl to reduce GC pressure.
- * Uses JCTools MpscArrayQueue for high-performance concurrent access.
+ * Uses JCTools MpmcArrayQueue: every association's event loop borrows from it (multi-consumer; MPSC handed one object to two messages).
  * 
  * @author jSS7 Developer
  */
 public class PayloadDataPool {
     
     private static final int DEFAULT_CAPACITY = 1024;
-    private final MpscArrayQueue<PayloadDataImpl> pool;
+    private final MpmcArrayQueue<PayloadDataImpl> pool;
     
     /**
      * Creates a PayloadDataPool with default capacity (1024)
@@ -27,7 +27,7 @@ public class PayloadDataPool {
      * @param capacity the maximum number of objects to pool
      */
     public PayloadDataPool(int capacity) {
-        this.pool = new MpscArrayQueue<>(capacity);
+        this.pool = new MpmcArrayQueue<>(Math.max(2, capacity));
     }
     
     /**

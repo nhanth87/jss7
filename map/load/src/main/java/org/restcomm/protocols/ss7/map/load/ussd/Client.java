@@ -98,6 +98,8 @@ public class Client extends TestHarnessUssd {
     private MAPProvider mapProvider;
 
     final AtomicLong endCount = new AtomicLong();
+    /** Dialogs started; the initiators stop at {@code NDIALOGS} (the run then drains). */
+    final AtomicLong createdCount = new AtomicLong();
     transient boolean endReportPrinted;
 
     volatile long start = 0L;
@@ -133,7 +135,10 @@ public class Client extends TestHarnessUssd {
      * Build stack from JSON, register listeners, start ASP, launch DialogInitiator threads.
      */
     void start(String configPath) throws Exception {
-        rateLimiterObj = RateLimiter.create(MAXCONCURRENTDIALOGS);
+        // Warm-up: with ss7.load.rampUp > 0 the rate climbs linearly from ~1% to the target
+        // over that many seconds (the documented meaning; it used to only offset the
+        // dialog counter), so JIT, buffer pools and the peer's caches warm before full load.
+        rateLimiterObj = RateLimiter.create(RAMP_UP_PERIOD > 0 ? rampFloor() : MAXCONCURRENTDIALOGS);
 
         log.info("Building jSS7 stack from config: {}", configPath);
         stack = Ss7StackBuilder.build(Path.of(configPath));
@@ -155,9 +160,8 @@ public class Client extends TestHarnessUssd {
         mapProvider.getMAPServiceSupplementary().activate();
         log.info("MAP listeners registered");
 
-        // Start ASP (startAsp internally starts the SCTP association)
-        stack.m3uaManagement().startAsp("clientLink-ASP");
-        log.info("ASP started");
+        // Ss7StackBuilder starts every SCTP server and M3UA ASP it compiles; starting
+        // them again here throws "ASP name=... already started".
 
         // CSV writer
         this.csvWriter = new CsvWriter("map");
@@ -179,6 +183,11 @@ public class Client extends TestHarnessUssd {
 
         // Wait for ramp-up
         Thread.sleep(TEST_START_DELAY);
+        start = System.currentTimeMillis();
+        prev = start;
+        if (RAMP_UP_PERIOD > 0) {
+            startRamp();
+        }
 
         // Start DialogInitiator threads
         Thread[] threads = new Thread[SENDING_MESSAGE_THREAD_COUNT];
@@ -189,15 +198,89 @@ public class Client extends TestHarnessUssd {
             threads[j].start();
         }
 
-        // Wait until target dialog count reached
-        while (this.endCount.get() < NDIALOGS) {
+        // Cool-down: the initiators stop after NDIALOGS; wait for every started dialog
+        // to end (answered, timed out or aborted), bounded by ss7.load.drainTimeoutMs.
+        while (this.createdCount.get() < NDIALOGS) {
             Thread.sleep(100);
+        }
+        log.info("All {} dialogs started — draining", NDIALOGS);
+        long drainDeadline = System.currentTimeMillis() + Long.getLong("ss7.load.drainTimeoutMs", 30_000L);
+        while (this.endCount.get() < NDIALOGS && System.currentTimeMillis() < drainDeadline) {
+            Thread.sleep(100);
+        }
+        if (this.endCount.get() < NDIALOGS) {
+            log.warn("Drain timed out: {} of {} dialogs never ended", NDIALOGS - this.endCount.get(), NDIALOGS);
         }
 
         terminate();
     }
 
-    private void initiateUSSD() throws MAPException {
+    /**
+     * Lowest warm-up rate. Every initiator thread holds one RateLimiter reservation, and a
+     * reservation made at rate r pushes the next free permit 1/r seconds ahead; a later
+     * setRate() cannot pull it back. A floor of 1/s let the initiators queue themselves about
+     * one second apart (8 threads: 8 s of near-silence), and then the target rate hit a cold
+     * peer at once. At or above the thread count, all reservations together span under 1 s.
+     */
+    static double rampFloor(double target, int initiatorThreads) {
+        return Math.min(target, Math.max(Math.max(1.0, initiatorThreads), target / 100.0));
+    }
+
+    private static double rampFloor() {
+        return rampFloor(MAXCONCURRENTDIALOGS, SENDING_MESSAGE_THREAD_COUNT);
+    }
+
+    /** Linear warm-up of the rate limiter to MAXCONCURRENTDIALOGS over RAMP_UP_PERIOD seconds. */
+    private void startRamp() {
+        Thread ramp = new Thread(() -> {
+            long t0 = System.nanoTime();
+            double target = MAXCONCURRENTDIALOGS;
+            double floor = rampFloor();
+            double rampNanos = RAMP_UP_PERIOD * 1_000_000_000.0;
+            while (true) {
+                double fraction = Math.min(1.0, (System.nanoTime() - t0) / rampNanos);
+                rateLimiterObj.setRate(Math.max(floor, target * fraction));
+                if (fraction >= 1.0) {
+                    log.info("Warm-up done: {} dialogs/s", (long) target);
+                    return;
+                }
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    rateLimiterObj.setRate(target);
+                    return;
+                }
+            }
+        }, "load-ramp");
+        ramp.setDaemon(true);
+        ramp.start();
+    }
+
+    /** Dialogs the local stack refused to create or send (e.g. TCAP dialog-count limit). */
+    private final AtomicLong refusedDialogs = new AtomicLong();
+
+    /**
+     * A dialog the local stack refused counts as created and failed, and it is over: it
+     * never gets a release callback. The initiator keeps going, paced by the rate limiter.
+     */
+    private void dialogRefused(MAPDialog mapDialog, MAPException ex) {
+        this.csvWriter.incrementCounter(CREATED_DIALOGS);
+        long n = refusedDialogs.incrementAndGet();
+        if (n == 1 || n % 10_000 == 0) {
+            log.error("Local stack refused {} dialog(s) so far; latest: {}", n, ex.toString());
+        }
+        if (mapDialog == null) {
+            this.csvWriter.incrementCounter(ERROR_DIALOGS);
+            this.endCount.incrementAndGet();
+        } else {
+            // The dialog exists: count it failed, and release() ends it via onDialogRelease.
+            markDialogFailed(mapDialog);
+            mapDialog.release();
+        }
+    }
+
+    private void initiateUSSD() {
         NetworkIdState networkIdState = this.mapProvider.getNetworkIdState(0);
         int executorCongestionLevel = this.mapProvider.getExecutorCongestionLevel();
         if (!(networkIdState == null
@@ -213,9 +296,24 @@ public class Client extends TestHarnessUssd {
 
         this.rateLimiterObj.acquire();
 
-        MAPDialogSupplementary mapDialog = this.mapProvider.getMAPServiceSupplementary()
-                .createNewDialog(cAppCtx, cClientAddr, cOrigRef, cServerAddr, cDestRef);
+        MAPDialogSupplementary mapDialog;
+        try {
+            mapDialog = this.mapProvider.getMAPServiceSupplementary()
+                    .createNewDialog(cAppCtx, cClientAddr, cOrigRef, cServerAddr, cDestRef);
+        } catch (MAPException ex) {
+            dialogRefused(null, ex);
+            return;
+        }
+        try {
+            sendProcessUnstructuredSS(mapDialog);
+        } catch (MAPException ex) {
+            dialogRefused(mapDialog, ex);
+            return;
+        }
+        this.csvWriter.incrementCounter(CREATED_DIALOGS);
+    }
 
+    private void sendProcessUnstructuredSS(MAPDialogSupplementary mapDialog) throws MAPException {
         int random = 8000000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(1000000);
         String ussdText = formatShortCode(SHORT_CODE, random);
         USSDString ussdString = this.mapProvider.getMAPParameterFactory().createUSSDString(ussdText, null, null);
@@ -232,8 +330,6 @@ public class Client extends TestHarnessUssd {
         if (java.util.concurrent.ThreadLocalRandom.current().nextInt(100) == 0) {
             log.info("Sent USSD dialog to DPC={} SSN={}", DESTINATION_PC, USSD_SSN);
         }
-
-        this.csvWriter.incrementCounter(CREATED_DIALOGS);
     }
 
     private SccpAddress createSccpAddress(RoutingIndicator ri, int dpc, int ssn, String address) {
@@ -259,16 +355,10 @@ public class Client extends TestHarnessUssd {
     public class DialogInitiator implements Runnable {
         @Override
         public void run() {
-            try {
-                while (endCount.get() < NDIALOGS) {
-                    if (endCount.get() < 0) {
-                        start = System.currentTimeMillis();
-                        prev = start;
-                    }
-                    initiateUSSD();
-                }
-            } catch (MAPException ex) {
-                log.error("Exception when sending a new MAP dialog", ex);
+            // A refused dialog is counted and skipped (dialogRefused); it used to end this
+            // thread, and with every initiator gone the run stopped creating dialogs for good.
+            while (createdCount.incrementAndGet() <= NDIALOGS) {
+                initiateUSSD();
             }
         }
     }
@@ -570,7 +660,6 @@ public class Client extends TestHarnessUssd {
         System.out.println("OPC/DPC/SSN : " + ORIGINATING_PC + "/" + DESTINATION_PC + "/ussd=" + USSD_SSN);
 
         final Client client = new Client();
-        client.endCount.set(RAMP_UP_PERIOD);
 
         try {
             client.start(configPath);
@@ -578,5 +667,9 @@ public class Client extends TestHarnessUssd {
             log.error("Failed to start client", e);
             System.exit(1);
         }
+        // The run is over (all dialogs started and drained, or the drain timed out). The
+        // stack's non-daemon threads would keep the JVM alive forever: exit, which runs the
+        // shutdown hook (stack.stop()). Exit 2 = some dialogs never ended within the drain.
+        System.exit(client.endCount.get() >= NDIALOGS ? 0 : 2);
     }
 }

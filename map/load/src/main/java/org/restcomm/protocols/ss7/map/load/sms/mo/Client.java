@@ -161,9 +161,8 @@ public class Client extends TestHarnessSmsMo {
         mapProvider.getMAPServiceSms().activate();
         log.info("MAP listeners registered");
 
-        // Start ASP (startAsp internally starts the SCTP association)
-        stack.m3uaManagement().startAsp("clientLink-ASP");
-        log.info("ASP started");
+        // Ss7StackBuilder starts every SCTP server and M3UA ASP it compiles; starting
+        // them again here throws "ASP name=... already started".
 
         // CSV writer
         this.csvWriter = new CsvWriter("map");
