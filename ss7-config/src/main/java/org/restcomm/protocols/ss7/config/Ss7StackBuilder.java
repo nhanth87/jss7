@@ -196,6 +196,7 @@ public final class Ss7StackBuilder {
         Management sctp = createSctp(cfg.stackName() + "-sctp");
         applySctpTransport(sctp);
         sctp.setWorkerThreads(s.workerThreads());
+        applySocketBuffers(sctp, s);
         sctp.setOptionSctpInitMaxstreams_MaxInStreams(s.maxInStreams());
         sctp.setOptionSctpInitMaxstreams_MaxOutStreams(s.maxOutStreams());
         sctp.start();
@@ -230,33 +231,86 @@ public final class Ss7StackBuilder {
                     local.host, local.port, channel);
         }
 
-        // Sweep persisted orphans: servers/associations left over from a previous
-        // generation of the config (e.g. a deleted connection) keep binding their
-        // ports forever because SCTP state is persisted to
-        // <stackName>-sctp_sctp.xml and reloaded on every start().
+        sweepOrphans(sctp, s.links());
+        return sctp;
+    }
+
+    /**
+     * SO_SNDBUF / SO_RCVBUF applied to every association when the config leaves them unset.
+     * The kernel default for SCTP ({@code net.sctp.sctp_wmem} middle value) is 16 KiB: at a
+     * couple of thousand MAP dialogs/s the send buffer filled, writes backed up behind Netty,
+     * the association went into outgoing congestion (levels 2-3) and SCCP congestion
+     * control dropped messages while every process sat idle — the jSS7 load client/server
+     * pair alone completed under 5% of 2,000 dialogs/s (lab, 2026-12-04).
+     */
+    public static final int DEFAULT_SCTP_SOCKET_BUFFER = 4 * 1024 * 1024;
+
+    /** Socket buffers per association: configured size, the default when unset, kernel default for 0. */
+    static void applySocketBuffers(Management sctp, Ss7Config.Sctp s) {
+        Integer send = socketBuffer(s.sendBuffer());
+        Integer receive = socketBuffer(s.receiveBuffer());
+        sctp.setOptionSoSndbuf(send);
+        sctp.setOptionSoRcvbuf(receive);
+        LOG.info("[ss7-config] SCTP socket buffers send={} receive={}",
+                send == null ? "kernel default" : send, receive == null ? "kernel default" : receive);
+    }
+
+    private static Integer socketBuffer(Integer configured) {
+        if (configured == null) {
+            return DEFAULT_SCTP_SOCKET_BUFFER;
+        }
+        if (configured < 0) {
+            throw new IllegalArgumentException("sctp socket buffer must be >= 0, was " + configured);
+        }
+        return configured == 0 ? null : configured;
+    }
+
+    /**
+     * Sweep persisted orphans: servers/associations left over from a previous generation of
+     * the config (e.g. a deleted connection, or an endpoint this node took over from a peer
+     * before it crashed) keep binding their ports forever because SCTP state is persisted to
+     * {@code <stackName>-sctp_sctp.xml} and reloaded on every start().
+     *
+     * <p>Associations first: a server cannot be removed while it still owns one. Removing
+     * the servers first failed the whole build ("Server=linkB-srv has Associations") after a
+     * node that had taken over a peer's endpoint was restarted — lab, 2026-12-04.
+     */
+    static void sweepOrphans(Management sctp, java.util.Collection<Ss7Config.Link> links) throws Exception {
         java.util.Set<String> keepServers = new java.util.HashSet<>();
         java.util.Set<String> keepAssocs = new java.util.HashSet<>();
-        for (Ss7Config.Link link : s.links()) {
+        for (Ss7Config.Link link : links) {
             if ("SERVER".equalsIgnoreCase(link.type())) {
                 keepServers.add(link.name() + "-srv");
             }
             keepAssocs.add(link.name());
         }
-        for (org.mobicents.protocols.api.Server sv : sctp.getServers()) {
-            if (!keepServers.contains(sv.getName())) {
-                try { sctp.stopServer(sv.getName()); } catch (Exception ignore) { /* already stopped */ }
-                sctp.removeServer(sv.getName());
-                LOG.info("[ss7-config] SCTP orphan server removed: {}", sv.getName());
-            }
-        }
         for (String assocName : new java.util.ArrayList<>(sctp.getAssociations().keySet())) {
             if (!keepAssocs.contains(assocName)) {
-                try { sctp.stopAssociation(assocName); } catch (Exception ignore) { /* already stopped */ }
-                sctp.removeAssociation(assocName);
+                removeAssociation(sctp, assocName);
                 LOG.info("[ss7-config] SCTP orphan association removed: {}", assocName);
             }
         }
-        return sctp;
+        for (org.mobicents.protocols.api.Server sv : new java.util.ArrayList<>(sctp.getServers())) {
+            if (keepServers.contains(sv.getName())) {
+                continue;
+            }
+            // An orphan server can still own an association whose name the config reuses
+            // under another server: the server goes, so its associations go with it.
+            for (String assocName : new java.util.ArrayList<>(sv.getAssociations())) {
+                removeAssociation(sctp, assocName);
+            }
+            try { sctp.stopServer(sv.getName()); } catch (Exception ignore) { /* already stopped */ }
+            sctp.removeServer(sv.getName());
+            LOG.info("[ss7-config] SCTP orphan server removed: {}", sv.getName());
+        }
+    }
+
+    private static void removeAssociation(Management sctp, String assocName) throws Exception {
+        if (!sctp.getAssociations().containsKey(assocName)) {
+            return;
+        }
+        try { sctp.stopAssociation(assocName); } catch (Exception ignore) { /* already stopped */ }
+        sctp.removeAssociation(assocName);
     }
 
     /**
@@ -481,7 +535,37 @@ public final class Ss7StackBuilder {
         tcap.setInvokeTimeout(t.invokeTimeout());
         tcap.setDialogIdleTimeout(t.dialogIdleTimeout());
         tcap.setMaxDialogs(t.maxDialogs());
+        applyDialogIdRange(tcap, t);
+        tcap.setDoNotSendProtocolVersion(t.doNotSendProtocolVersion());
+        tcap.setStatisticsEnabled(t.statisticsEnabled());
         return tcap;
+    }
+
+    /**
+     * Local dialog id (OTID) range. Nodes that share a signalling identity must allocate
+     * from disjoint ranges: the DTID of a CONTINUE/END then names the node owning the
+     * dialog. {@code 0,0} keeps the TCAP defaults. TCAP accepts the range only on a
+     * running stack and checks start &lt; end on every call, so the bound that keeps the
+     * pair ordered goes first.
+     */
+    static void applyDialogIdRange(TCAPStack tcap, Ss7Config.Tcap t) throws Exception {
+        long start = t.dialogIdRangeStart();
+        long end = t.dialogIdRangeEnd();
+        if (start == 0 && end == 0) {
+            return;
+        }
+        if (start <= 0 || end <= start) {
+            throw new Ss7ConfigException("tcap dialogIdRange must be start > 0 and end > start, got ["
+                    + start + ", " + end + "]");
+        }
+        if (start <= tcap.getDialogIdRangeEnd()) {
+            tcap.setDialogIdRangeStart(start);
+            tcap.setDialogIdRangeEnd(end);
+        } else {
+            tcap.setDialogIdRangeEnd(end);
+            tcap.setDialogIdRangeStart(start);
+        }
+        LOG.info("[ss7-config] TCAP dialog id range [{}, {}]", start, end);
     }
 
     private MAPStack initMap(TCAPStack tcap) throws Exception {

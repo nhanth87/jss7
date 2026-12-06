@@ -69,11 +69,26 @@ public record Ss7Config(
             /** Path to {@code libsctp_fstack.so}; relative paths resolve from cwd. */
             @JsonProperty("library")       String library,
             /** When true, FFM loads the library in-process. Implied by {@code mode=IN_PROCESS}. */
-            @JsonProperty("inProcess")     Boolean inProcess
+            @JsonProperty("inProcess")     Boolean inProcess,
+            /**
+             * SO_SNDBUF per association, bytes. Unset: {@link Ss7StackBuilder#DEFAULT_SCTP_SOCKET_BUFFER};
+             * 0: the kernel default ({@code net.sctp.sctp_wmem}, 16 KiB on stock Linux — far too
+             * small for signalling at a few thousand messages/s).
+             */
+            @JsonProperty("sendBuffer")    Integer sendBuffer,
+            /** SO_RCVBUF per association, bytes; same rules as {@code sendBuffer}. */
+            @JsonProperty("receiveBuffer") Integer receiveBuffer
     ) {
         /** Topology-only constructor — transport fields stay unset (implicit defaults). */
         public Sctp(int connectDelay, int workerThreads, int maxInStreams, int maxOutStreams, List<Link> links) {
-            this(connectDelay, workerThreads, maxInStreams, maxOutStreams, links, null, null, null, null, null);
+            this(connectDelay, workerThreads, maxInStreams, maxOutStreams, links, null, null, null, null, null, null, null);
+        }
+
+        /** Transport fields without socket buffers (the buffers take their defaults). */
+        public Sctp(int connectDelay, int workerThreads, int maxInStreams, int maxOutStreams, List<Link> links,
+                    String backend, String mode, String dataplane, String library, Boolean inProcess) {
+            this(connectDelay, workerThreads, maxInStreams, maxOutStreams, links, backend, mode, dataplane,
+                    library, inProcess, null, null);
         }
     }
 
