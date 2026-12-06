@@ -145,7 +145,9 @@ public final class Ss7ConfigLoader {
                 blankToNull(s.mode()),
                 blankToNull(s.dataplane()),
                 blankToNull(s.library()),
-                s.inProcess());
+                s.inProcess(),
+                s.sendBuffer(),
+                s.receiveBuffer());
     }
 
     private static Ss7Config.M3ua normM3ua(Ss7Config.M3ua m) {
