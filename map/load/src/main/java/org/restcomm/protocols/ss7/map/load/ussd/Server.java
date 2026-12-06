@@ -145,9 +145,8 @@ public class Server extends TestHarnessUssd {
         stack.sctpManagement().startServer("serverLink-srv");
         log.info("SCTP server started");
 
-        // Start ASP (link name from JSON: "serverLink" -> ASP name: "serverLink-ASP")
-        stack.m3uaManagement().startAsp("serverLink-ASP");
-        log.info("ASP started");
+        // Ss7StackBuilder starts every SCTP server and M3UA ASP it compiles; starting
+        // them again here throws "ASP name=... already started".
 
         // Start TUI
         this.tui = new ConsoleTui("SERVER", receivedCount, processedCount, errorCount, -1, System.err);
