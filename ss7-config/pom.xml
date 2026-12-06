@@ -133,6 +133,9 @@
 		<dependency>
 			<groupId>junit</groupId>
 			<artifactId>junit</artifactId>
+			<!-- The tree default (3.8.1) is refused by surefire 3.x: this module's tests
+			     never ran. JUnit 4 runs the junit.framework.TestCase tests unchanged. -->
+			<version>4.13.2</version>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>
