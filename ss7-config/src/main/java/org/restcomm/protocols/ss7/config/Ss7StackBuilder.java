@@ -340,6 +340,21 @@ public final class Ss7StackBuilder {
     }
 
     // ── M3UA ──────────────────────────────────────────────────
+    /**
+     * {@code m3ua.heartbeatTime}: how long a link with {@code "heartbeat": true} may stay
+     * without an M3UA message before the stack sends BEAT; after three unanswered ones it
+     * restarts the association. The builder used to read the value and never hand it to the
+     * stack, which kept its default of 10 s: a link whose packets were dropped was found
+     * after 30 s whatever the JSON said. Applied after start(): the stack only accepts it
+     * then, and it must win over a value start() loaded from the persist file. The stack
+     * raises anything below 1000 ms to 1000 ms.
+     */
+    static void applyHeartbeatTime(M3UAManagementImpl m3ua, Ss7Config.M3ua m) throws Exception {
+        if (m.heartbeatTime() > 0) {
+            m3ua.setHeartbeatTime(m.heartbeatTime());
+        }
+    }
+
     private M3UAManagementImpl initM3ua(Management sctp) throws Exception {
         Ss7Config.M3ua m = cfg.m3ua();
         M3UAManagementImpl m3ua = new M3UAManagementImpl(
@@ -347,6 +362,7 @@ public final class Ss7StackBuilder {
         m3ua.setTransportManagement(sctp);
         m3ua.setDeliveryMessageThreadCount(m.deliveryThreads());
         m3ua.start();
+        applyHeartbeatTime(m3ua, m);
         m3ua.removeAllResources();
 
         ParameterFactoryImpl factory = new ParameterFactoryImpl();
