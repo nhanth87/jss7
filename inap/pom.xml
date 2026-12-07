@@ -5,7 +5,7 @@
 	<parent>
 		<artifactId>ss7-parent</artifactId>
 		<groupId>org.restcomm.protocols.ss7</groupId>
-		<version>9.2.13-j25</version>
+		<version>9.2.14-j25</version>
 	</parent>
 
 
