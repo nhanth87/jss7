@@ -55,6 +55,7 @@ import org.restcomm.protocols.ss7.tcap.api.TCAPException;
 import org.restcomm.protocols.ss7.tcap.api.TCAPProvider;
 import org.restcomm.protocols.ss7.tcap.api.TcapDialogSnapshot;
 import org.restcomm.protocols.ss7.tcap.api.TcapForeignPdu;
+import org.restcomm.protocols.ss7.tcap.api.TcapDialogAdmission;
 import org.restcomm.protocols.ss7.tcap.api.TcapInboundDialogRouter;
 import org.restcomm.protocols.ss7.tcap.api.TcapMissingDialogResolver;
 import org.restcomm.protocols.ss7.tcap.api.TCListener;
@@ -135,6 +136,7 @@ public class TCAPProviderImpl implements TCAPProvider, SccpListener {
     /** Optional CONTINUE miss → import hook (SPIKE failover). */
     private transient volatile TcapMissingDialogResolver missingDialogResolver;
     private transient volatile TcapInboundDialogRouter inboundDialogRouter;
+    private transient volatile TcapDialogAdmission dialogAdmission;
 
 //    protected transient Map<PrevewDialogDataKey, PreviewDialogData> dialogPreviewList = new ConcurrentHashMap<PrevewDialogDataKey, PrevewDialogData>();
     protected transient NonBlockingHashMap<PreviewDialogDataKey, PreviewDialogData> dialogPreviewList = new NonBlockingHashMap<>();
@@ -454,6 +456,33 @@ public class TCAPProviderImpl implements TCAPProvider, SccpListener {
     @Override
     public TcapInboundDialogRouter getInboundDialogRouter() {
         return this.inboundDialogRouter;
+    }
+
+    @Override
+    public void setDialogAdmission(TcapDialogAdmission admission) {
+        this.dialogAdmission = admission;
+    }
+
+    @Override
+    public TcapDialogAdmission getDialogAdmission() {
+        return this.dialogAdmission;
+    }
+
+    /**
+     * The TCAP user's overload control. A hook that throws admits the dialog: a broken
+     * load signal must not turn into a node that refuses everything.
+     */
+    private boolean admitNewDialog() {
+        TcapDialogAdmission admission = this.dialogAdmission;
+        if (admission == null) {
+            return true;
+        }
+        try {
+            return admission.admit();
+        } catch (RuntimeException e) {
+            logger.warn("DialogAdmission failed, dialog admitted: " + e.getMessage(), e);
+            return true;
+        }
     }
 
     @Override
@@ -1068,7 +1097,8 @@ public class TCAPProviderImpl implements TCAPProvider, SccpListener {
                         }
                     }
 
-                    if (this.stack.isCongControl_blockingIncomingTcapMessages() && cumulativeCongestionLevel >= 2) {
+                    if ((this.stack.isCongControl_blockingIncomingTcapMessages() && cumulativeCongestionLevel >= 2)
+                            || !admitNewDialog()) {
                         // rejecting of new incoming TCAP dialogs
                         this.sendProviderAbort(PAbortCauseType.ResourceLimitation, tcapBeginMessage.getOriginatingTransactionId(),
                                 sccpCalledPartyAddress, sccpCallingPartyAddress, sccpDataMessage.getSls(), sccpDataMessage.getNetworkId(), sccpDataMessage.getIncomingOpc());

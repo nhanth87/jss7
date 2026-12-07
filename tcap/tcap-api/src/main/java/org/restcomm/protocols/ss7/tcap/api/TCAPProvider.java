@@ -170,6 +170,21 @@ public interface TCAPProvider extends Serializable {
     }
 
     /**
+     * Optional overload control of the TCAP user: asked for every incoming TC-BEGIN
+     * before its dialog is created. {@code null} (the default) accepts every dialog.
+     */
+    default void setDialogAdmission(TcapDialogAdmission admission) {
+        throw new UnsupportedOperationException("dialog admission not supported by " + getClass().getName());
+    }
+
+    /**
+     * @return current dialog admission hook, or {@code null}
+     */
+    default TcapDialogAdmission getDialogAdmission() {
+        return null;
+    }
+
+    /**
      * ADR 0007 M7 — process a PDU that another node received for a dialog this
      * node owns. Behaves like a locally received message except that the
      * inbound dialog router is never consulted, so it cannot be forwarded again.
