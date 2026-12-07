@@ -52,10 +52,14 @@ public class HeartBeatTimer extends M3UATask {
 
         if (this.heartBeatAckMissed > HEART_BEAT_ACK_MISSED_ALLOWED) {
             logger.warn(String
-                    .format("HEART_BEAT ACK missed %d is greater than configured %d for AspFactory %s. Underlying Association will be stopped and started again",
+                    .format("HEART_BEAT ACK missed %d is greater than configured %d for AspFactory %s. Underlying Association will be aborted and started again",
                             this.heartBeatAckMissed, HEART_BEAT_ACK_MISSED_ALLOWED, this.aspFactoryImpl.getName()));
             try {
-                this.aspFactoryImpl.transportManagement.stopAssociation(this.aspFactoryImpl.associationName);
+                // Abort, not stop: the peer does not answer, so the SCTP shutdown handshake
+                // cannot complete. A gracefully closed dead association stays in the kernel
+                // until its retransmissions give up and keeps the local port: the new
+                // association could not be set up for up to minutes after the path was back.
+                this.aspFactoryImpl.transportManagement.abortAssociation(this.aspFactoryImpl.associationName);
             } catch (Exception e) {
                 logger.warn(String.format("Error while trying to stop underlying Association for AspFactpry=%s",
                         this.aspFactoryImpl.getName()), e);
